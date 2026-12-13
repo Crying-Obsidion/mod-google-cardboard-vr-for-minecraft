@@ -66,6 +66,9 @@ public class CardboardVRClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (toggleKey.wasPressed()) {
                 enabled = !enabled;
+                if (!enabled && !client.mouse.isCursorLocked()) {
+                    GLFW.glfwSetInputMode(client.getWindow().getHandle(), GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
+                }
                 if (client.player != null) {
                     client.player.sendMessage(
                             Text.literal("Cardboard VR: " + (enabled ? "ON" : "OFF")),

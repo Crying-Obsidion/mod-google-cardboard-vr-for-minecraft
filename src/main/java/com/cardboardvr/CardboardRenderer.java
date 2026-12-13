@@ -5,6 +5,7 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gl.Framebuffer;
 import net.minecraft.client.texture.GlTexture;
 import org.lwjgl.BufferUtils;
+import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
@@ -27,6 +28,8 @@ public final class CardboardRenderer {
     private static int uLensHalfSpacingLoc = -1;
     private static int uDistortionScaleLoc = -1;
     private static int uStereo3DLoc = -1;
+    private static int uMouseUVLoc = -1;
+    private static int uShowCursorLoc = -1;
     private static boolean failed = false;
 
     private static final String VERTEX_SHADER = """
@@ -50,6 +53,8 @@ public final class CardboardRenderer {
             uniform float u_LensHalfSpacing;
             uniform float u_DistortionScale;
             uniform float u_Stereo3D;
+            uniform vec2 u_MouseUV;
+            uniform float u_ShowCursor;
 
             const float LENS_K1 = 0.32;
             const float LENS_K2 = 0.18;
@@ -65,6 +70,33 @@ public final class CardboardRenderer {
                 float toothProfile = smoothstep(-0.25, 0.25, teeth);
                 float bodyR = mix(innerR, outerR, toothProfile);
                 return max(r - bodyR, holeR - r);
+            }
+
+            float sdTriangle(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
+                vec2 e0 = p1 - p0, e1 = p2 - p1, e2 = p0 - p2;
+                vec2 v0 = p - p0, v1 = p - p1, v2 = p - p2;
+                vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
+                vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
+                vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
+                float s = sign(e0.x * e2.y - e0.y * e2.x);
+                vec2 d = min(min(vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+                                 vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
+                                 vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
+                return -sqrt(d.x) * sign(d.y);
+            }
+
+            vec3 drawCursor(vec3 col, vec2 uvCoord, float aspect) {
+                vec2 d = (uvCoord - u_MouseUV) * vec2(aspect, 1.0);
+                // Arrow pointer with tip at (0, 0)
+                float dBody = sdTriangle(d, vec2(0.0, 0.0), vec2(0.0, -0.032), vec2(0.022, -0.022));
+                float dNotch = sdTriangle(d, vec2(0.0, -0.024), vec2(0.008, -0.024), vec2(0.004, -0.018));
+                float dist = max(dBody, -dNotch);
+
+                float fill = 1.0 - smoothstep(0.0, 0.0018, dist);
+                float outline = 1.0 - smoothstep(0.0018, 0.0040, dist);
+                col = mix(col, vec3(0.05), outline);
+                col = mix(col, vec3(1.0), fill);
+                return col;
             }
 
             float linearizeDepth(float d) {
@@ -131,6 +163,10 @@ public final class CardboardRenderer {
                     float b = texture(u_ScreenTex, clamp(sampleUV - chromaVec, 0.001, 0.999)).b;
                     color = vec3(r, g, b);
 
+                    if (u_ShowCursor > 0.5) {
+                        color = drawCursor(color, sampleUV, aspect);
+                    }
+
                     float vig = 1.0 - VIGNETTE_STRENGTH * smoothstep(0.32, 0.53, rScreen);
                     color *= vig * lensMask;
                 }
@@ -180,6 +216,8 @@ public final class CardboardRenderer {
         uLensHalfSpacingLoc = GL20.glGetUniformLocation(program, "u_LensHalfSpacing");
         uDistortionScaleLoc = GL20.glGetUniformLocation(program, "u_DistortionScale");
         uStereo3DLoc = GL20.glGetUniformLocation(program, "u_Stereo3D");
+        uMouseUVLoc = GL20.glGetUniformLocation(program, "u_MouseUV");
+        uShowCursorLoc = GL20.glGetUniformLocation(program, "u_ShowCursor");
         vao = GL30.glGenVertexArrays();
     }
 
@@ -249,10 +287,22 @@ public final class CardboardRenderer {
         int srcColorId = 0;
         int srcDepthId = 0;
         boolean inWorldNoGui = false;
+        boolean showCursor = false;
+        float mouseU = 0.5f;
+        float mouseV = 0.5f;
 
         MinecraftClient client = MinecraftClient.getInstance();
         if (client != null) {
             inWorldNoGui = (client.world != null && client.currentScreen == null);
+            if (!client.mouse.isCursorLocked()) {
+                showCursor = true;
+                double winW = Math.max(client.getWindow().getWidth(), 1);
+                double winH = Math.max(client.getWindow().getHeight(), 1);
+                mouseU = (float) (client.mouse.getX() / winW);
+                mouseV = (float) (1.0 - client.mouse.getY() / winH);
+                GLFW.glfwSetInputMode(client.getWindow().getHandle(), GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_HIDDEN);
+            }
+
             Framebuffer fb = client.getFramebuffer();
             if (fb != null) {
                 GpuTexture colorTex = fb.getColorAttachment();
@@ -308,11 +358,12 @@ public final class CardboardRenderer {
         GL20.glUniform1f(uLensHalfSpacingLoc, CardboardVRClient.lensHalfSpacing);
         GL20.glUniform1f(uDistortionScaleLoc, CardboardVRClient.distortionScale);
         GL20.glUniform1f(uStereo3DLoc, activeStereo3D);
+        GL20.glUniform2f(uMouseUVLoc, mouseU, mouseV);
+        GL20.glUniform1f(uShowCursorLoc, showCursor ? 1.0f : 0.0f);
 
         GL30.glBindVertexArray(vao);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 
-        // Restore color texture filters and full GL state
         if (srcColorId != 0) {
             GL13.glActiveTexture(GL13.GL_TEXTURE0);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcColorId);
