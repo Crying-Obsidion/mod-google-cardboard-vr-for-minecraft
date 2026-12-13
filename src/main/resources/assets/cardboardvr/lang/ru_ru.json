@@ -1,3 +1,5 @@
 {
-  "key.cardboardvr.toggle": "Вкл/выкл режим Cardboard VR"
+  "key.cardboardvr.toggle": "Вкл/выкл режим Cardboard VR",
+  "key.cardboardvr.narrower": "Сблизить центры линз",
+  "key.cardboardvr.wider": "Развести центры линз"
 }

@@ -1,3 +1,5 @@
 {
-  "key.cardboardvr.toggle": "Toggle Cardboard VR View"
+  "key.cardboardvr.toggle": "Toggle Cardboard VR View",
+  "key.cardboardvr.narrower": "Decrease Lens Spacing",
+  "key.cardboardvr.wider": "Increase Lens Spacing"
 }

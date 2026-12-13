@@ -21,6 +21,7 @@ public final class CardboardRenderer {
     private static int texHeight = 0;
     private static int uScreenTexLoc = -1;
     private static int uResolutionLoc = -1;
+    private static int uLensHalfSpacingLoc = -1;
     private static boolean failed = false;
 
     private static final String VERTEX_SHADER = """
@@ -40,10 +41,11 @@ public final class CardboardRenderer {
 
             uniform sampler2D u_ScreenTex;
             uniform vec2 u_Resolution;
+            uniform float u_LensHalfSpacing;
 
             const float LENS_K1 = 0.32;
             const float LENS_K2 = 0.18;
-            const float EYE_ZOOM = 1.30;
+            const float EYE_ZOOM = 1.32;
             const float EYE_SHIFT = 0.025;
             const float CHROMA_OFFSET = 0.003;
             const float VIGNETTE_STRENGTH = 0.28;
@@ -64,7 +66,7 @@ public final class CardboardRenderer {
                 float isRight = step(0.5, uv.x);
                 float eyeSign = mix(-1.0, 1.0, isRight);
 
-                vec2 eyeCenter = vec2(mix(0.245, 0.755, isRight), 0.5);
+                vec2 eyeCenter = vec2(mix(0.5 - u_LensHalfSpacing, 0.5 + u_LensHalfSpacing, isRight), 0.5);
                 vec2 pScreen = (uv - eyeCenter) * vec2(aspect, 1.0);
                 float rScreen = length(pScreen);
 
@@ -79,7 +81,7 @@ public final class CardboardRenderer {
                 vec2 sampleUV = pDistorted * 0.5 + 0.5;
                 sampleUV.x += eyeSign * EYE_SHIFT;
 
-                float lensRadius = 0.565;
+                float lensRadius = 0.535;
                 float circleMask = 1.0 - smoothstep(lensRadius - 0.012, lensRadius + 0.004, rScreen);
                 float bridgeMask = smoothstep(0.004, 0.012, abs(uv.x - 0.5));
                 float boundsMask = smoothstep(0.0, 0.006, sampleUV.x) *
@@ -96,7 +98,7 @@ public final class CardboardRenderer {
                     float b = texture(u_ScreenTex, clamp(sampleUV - chromaVec, 0.001, 0.999)).b;
                     color = vec3(r, g, b);
 
-                    float vig = 1.0 - VIGNETTE_STRENGTH * smoothstep(0.35, 0.56, rScreen);
+                    float vig = 1.0 - VIGNETTE_STRENGTH * smoothstep(0.32, 0.53, rScreen);
                     color *= vig * lensMask;
                 }
 
@@ -141,6 +143,7 @@ public final class CardboardRenderer {
 
         uScreenTexLoc = GL20.glGetUniformLocation(program, "u_ScreenTex");
         uResolutionLoc = GL20.glGetUniformLocation(program, "u_Resolution");
+        uLensHalfSpacingLoc = GL20.glGetUniformLocation(program, "u_LensHalfSpacing");
         vao = GL30.glGenVertexArrays();
     }
 
@@ -233,11 +236,11 @@ public final class CardboardRenderer {
         GL20.glUseProgram(program);
         GL20.glUniform1i(uScreenTexLoc, 0);
         GL20.glUniform2f(uResolutionLoc, (float) w, (float) h);
+        GL20.glUniform1f(uLensHalfSpacingLoc, CardboardVRClient.lensHalfSpacing);
 
         GL30.glBindVertexArray(vao);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 
-        // Restore GL state
         GL30.glBindVertexArray(prevVao);
         GL20.glUseProgram(prevProgram);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex);
