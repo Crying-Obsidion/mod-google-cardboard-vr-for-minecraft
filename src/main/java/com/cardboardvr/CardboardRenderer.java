@@ -20,8 +20,11 @@ public final class CardboardRenderer {
     private static int texWidth = 0;
     private static int texHeight = 0;
     private static int uScreenTexLoc = -1;
+    private static int uDepthTexLoc = -1;
     private static int uResolutionLoc = -1;
     private static int uLensHalfSpacingLoc = -1;
+    private static int uDistortionScaleLoc = -1;
+    private static int uStereo3DLoc = -1;
     private static boolean failed = false;
 
     private static final String VERTEX_SHADER = """
@@ -40,13 +43,16 @@ public final class CardboardRenderer {
             out vec4 fragColor;
 
             uniform sampler2D u_ScreenTex;
+            uniform sampler2D u_DepthTex;
             uniform vec2 u_Resolution;
             uniform float u_LensHalfSpacing;
+            uniform float u_DistortionScale;
+            uniform float u_Stereo3D;
 
             const float LENS_K1 = 0.32;
             const float LENS_K2 = 0.18;
             const float EYE_ZOOM = 1.32;
-            const float EYE_SHIFT = 0.025;
+            const float BASE_EYE_SHIFT = 0.012;
             const float CHROMA_OFFSET = 0.003;
             const float VIGNETTE_STRENGTH = 0.28;
 
@@ -57,6 +63,33 @@ public final class CardboardRenderer {
                 float toothProfile = smoothstep(-0.25, 0.25, teeth);
                 float bodyR = mix(innerR, outerR, toothProfile);
                 return max(r - bodyR, holeR - r);
+            }
+
+            float linearizeDepth(float d) {
+                float z = d * 2.0 - 1.0;
+                float near = 0.05;
+                float far = 256.0;
+                return (2.0 * near * far) / max(far + near - z * (far - near), 0.0001);
+            }
+
+            vec2 computeStereoUV(vec2 baseUV, float eyeSign) {
+                if (u_Stereo3D <= 0.001) {
+                    return baseUV + vec2(eyeSign * BASE_EYE_SHIFT, 0.0);
+                }
+
+                // Sample foreground-biased depth along horizontal disparity search
+                float maxShift = 0.022 * u_Stereo3D;
+                float d0 = texture(u_DepthTex, clamp(baseUV, 0.001, 0.999)).r;
+                float d1 = texture(u_DepthTex, clamp(baseUV - vec2(eyeSign * maxShift * 0.45, 0.0), 0.001, 0.999)).r;
+                float d2 = texture(u_DepthTex, clamp(baseUV - vec2(eyeSign * maxShift * 0.90, 0.0), 0.001, 0.999)).r;
+                float minD = min(d0, min(d1, d2));
+
+                float linZ = linearizeDepth(minD);
+                float convergenceZ = 6.0;
+                // Positive parallax for near objects (pop out), negative for far objects
+                float disparity = clamp((1.0 / max(linZ, 0.35) - 1.0 / convergenceZ) * 0.018 * u_Stereo3D, -0.018, 0.024);
+
+                return baseUV + vec2(eyeSign * (BASE_EYE_SHIFT - disparity), 0.0);
             }
 
             void main() {
@@ -75,11 +108,11 @@ public final class CardboardRenderer {
                 vec2 pAspect = vec2(p.x * eyeAspect, p.y);
                 float r2 = dot(pAspect, pAspect);
 
-                float distort = 1.0 + LENS_K1 * r2 + LENS_K2 * r2 * r2;
+                float distort = 1.0 + (LENS_K1 * r2 + LENS_K2 * r2 * r2) * u_DistortionScale;
                 vec2 pDistorted = (p * distort) / EYE_ZOOM;
 
-                vec2 sampleUV = pDistorted * 0.5 + 0.5;
-                sampleUV.x += eyeSign * EYE_SHIFT;
+                vec2 baseUV = pDistorted * 0.5 + 0.5;
+                vec2 sampleUV = computeStereoUV(baseUV, eyeSign);
 
                 float lensRadius = 0.535;
                 float circleMask = 1.0 - smoothstep(lensRadius - 0.012, lensRadius + 0.004, rScreen);
@@ -92,7 +125,7 @@ public final class CardboardRenderer {
 
                 vec3 color = vec3(0.0);
                 if (lensMask > 0.001) {
-                    vec2 chromaVec = p * CHROMA_OFFSET * r2;
+                    vec2 chromaVec = p * CHROMA_OFFSET * r2 * u_DistortionScale;
                     float r = texture(u_ScreenTex, clamp(sampleUV + chromaVec, 0.001, 0.999)).r;
                     float g = texture(u_ScreenTex, clamp(sampleUV, 0.001, 0.999)).g;
                     float b = texture(u_ScreenTex, clamp(sampleUV - chromaVec, 0.001, 0.999)).b;
@@ -142,8 +175,11 @@ public final class CardboardRenderer {
         GL20.glDeleteShader(fs);
 
         uScreenTexLoc = GL20.glGetUniformLocation(program, "u_ScreenTex");
+        uDepthTexLoc = GL20.glGetUniformLocation(program, "u_DepthTex");
         uResolutionLoc = GL20.glGetUniformLocation(program, "u_Resolution");
         uLensHalfSpacingLoc = GL20.glGetUniformLocation(program, "u_LensHalfSpacing");
+        uDistortionScaleLoc = GL20.glGetUniformLocation(program, "u_DistortionScale");
+        uStereo3DLoc = GL20.glGetUniformLocation(program, "u_Stereo3D");
         vao = GL30.glGenVertexArrays();
     }
 
@@ -177,18 +213,6 @@ public final class CardboardRenderer {
         texHeight = height;
     }
 
-    private static int getMainFramebufferTexId() {
-        MinecraftClient client = MinecraftClient.getInstance();
-        if (client == null) return 0;
-        Framebuffer fb = client.getFramebuffer();
-        if (fb == null) return 0;
-        GpuTexture colorTex = fb.getColorAttachment();
-        if (colorTex instanceof GlTexture glTex) {
-            return glTex.getGlId();
-        }
-        return 0;
-    }
-
     public static void apply(int w, int h) {
         if (failed || w <= 0 || h <= 0) return;
         if (program == 0) {
@@ -204,21 +228,43 @@ public final class CardboardRenderer {
         int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
         int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
         int prevActiveTex = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
-        int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int prevTex0 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+        int prevTex1 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
 
         boolean depthWasEnabled = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
         boolean cullWasEnabled = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
 
-        int srcTexId = getMainFramebufferTexId();
+        int srcColorId = 0;
+        int srcDepthId = 0;
+        boolean inWorldNoGui = false;
+
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client != null) {
+            inWorldNoGui = (client.world != null && client.currentScreen == null);
+            Framebuffer fb = client.getFramebuffer();
+            if (fb != null) {
+                GpuTexture colorTex = fb.getColorAttachment();
+                if (colorTex instanceof GlTexture glColor) {
+                    srcColorId = glColor.getGlId();
+                }
+                GpuTexture depthTex = fb.getDepthAttachment();
+                if (depthTex instanceof GlTexture glDepth) {
+                    srcDepthId = glDepth.getGlId();
+                }
+            }
+        }
 
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
         GL11.glViewport(0, 0, w, h);
 
-        if (srcTexId != 0) {
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcTexId);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        if (srcColorId != 0) {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcColorId);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
         } else {
@@ -228,6 +274,12 @@ public final class CardboardRenderer {
             GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
         }
 
+        float activeStereo3D = (inWorldNoGui && srcDepthId != 0) ? CardboardVRClient.stereo3DStrength : 0.0f;
+        if (srcDepthId != 0) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE1);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcDepthId);
+        }
+
         if (depthWasEnabled) GL11.glDisable(GL11.GL_DEPTH_TEST);
         if (blendWasEnabled) GL11.glDisable(GL11.GL_BLEND);
         if (cullWasEnabled) GL11.glDisable(GL11.GL_CULL_FACE);
@@ -235,15 +287,22 @@ public final class CardboardRenderer {
 
         GL20.glUseProgram(program);
         GL20.glUniform1i(uScreenTexLoc, 0);
+        GL20.glUniform1i(uDepthTexLoc, 1);
         GL20.glUniform2f(uResolutionLoc, (float) w, (float) h);
         GL20.glUniform1f(uLensHalfSpacingLoc, CardboardVRClient.lensHalfSpacing);
+        GL20.glUniform1f(uDistortionScaleLoc, CardboardVRClient.distortionScale);
+        GL20.glUniform1f(uStereo3DLoc, activeStereo3D);
 
         GL30.glBindVertexArray(vao);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 
+        // Restore GL state
         GL30.glBindVertexArray(prevVao);
         GL20.glUseProgram(prevProgram);
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex);
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex1);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex0);
         GL13.glActiveTexture(prevActiveTex);
 
         if (depthWasEnabled) GL11.glEnable(GL11.GL_DEPTH_TEST);

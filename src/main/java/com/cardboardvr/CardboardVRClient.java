@@ -10,12 +10,19 @@ import org.lwjgl.glfw.GLFW;
 
 public class CardboardVRClient implements ClientModInitializer {
     public static boolean enabled = true;
-    // Half-distance between lens centers in normalized screen width (0.205 => total 0.41, ~60mm on a typical phone)
     public static float lensHalfSpacing = 0.205f;
+    public static float distortionScale = 1.0f;
+    public static float stereo3DStrength = 1.0f;
+
+    private static final float[] STEREO_LEVELS = {0.0f, 0.5f, 1.0f, 1.5f};
+    private static int stereoIndex = 2;
 
     private static KeyBinding toggleKey;
     private static KeyBinding narrowerKey;
     private static KeyBinding widerKey;
+    private static KeyBinding distortLessKey;
+    private static KeyBinding distortMoreKey;
+    private static KeyBinding stereo3DKey;
 
     @Override
     public void onInitializeClient() {
@@ -35,6 +42,24 @@ public class CardboardVRClient implements ClientModInitializer {
                 "key.cardboardvr.wider",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_F10,
+                KeyBinding.Category.MISC
+        ));
+        distortLessKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.cardboardvr.distort_less",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_LEFT_BRACKET,
+                KeyBinding.Category.MISC
+        ));
+        distortMoreKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.cardboardvr.distort_more",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_RIGHT_BRACKET,
+                KeyBinding.Category.MISC
+        ));
+        stereo3DKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.cardboardvr.stereo_3d",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_F7,
                 KeyBinding.Category.MISC
         ));
 
@@ -62,6 +87,36 @@ public class CardboardVRClient implements ClientModInitializer {
                 if (client.player != null) {
                     client.player.sendMessage(
                             Text.literal(String.format("Lens spacing: %.0f%%", lensHalfSpacing * 200f)),
+                            true
+                    );
+                }
+            }
+            while (distortLessKey.wasPressed()) {
+                distortionScale = Math.max(0.0f, Math.round((distortionScale - 0.1f) * 10f) / 10f);
+                if (client.player != null) {
+                    client.player.sendMessage(
+                            Text.literal(String.format("Distortion: %.0f%%", distortionScale * 100f)),
+                            true
+                    );
+                }
+            }
+            while (distortMoreKey.wasPressed()) {
+                distortionScale = Math.min(2.0f, Math.round((distortionScale + 0.1f) * 10f) / 10f);
+                if (client.player != null) {
+                    client.player.sendMessage(
+                            Text.literal(String.format("Distortion: %.0f%%", distortionScale * 100f)),
+                            true
+                    );
+                }
+            }
+            while (stereo3DKey.wasPressed()) {
+                stereoIndex = (stereoIndex + 1) % STEREO_LEVELS.length;
+                stereo3DStrength = STEREO_LEVELS[stereoIndex];
+                if (client.player != null) {
+                    client.player.sendMessage(
+                            Text.literal(stereo3DStrength <= 0.01f
+                                    ? "3D Depth: OFF"
+                                    : String.format("3D Depth: %.0f%%", stereo3DStrength * 100f)),
                             true
                     );
                 }

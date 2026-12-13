@@ -1,5 +1,8 @@
 {
   "key.cardboardvr.toggle": "Вкл/выкл режим Cardboard VR",
   "key.cardboardvr.narrower": "Сблизить центры линз",
-  "key.cardboardvr.wider": "Развести центры линз"
+  "key.cardboardvr.wider": "Развести центры линз",
+  "key.cardboardvr.distort_less": "Уменьшить искажение линз",
+  "key.cardboardvr.distort_more": "Увеличить искажение линз",
+  "key.cardboardvr.stereo_3d": "Переключить силу 3D-эффекта"
 }

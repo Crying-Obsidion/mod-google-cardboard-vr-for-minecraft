@@ -1,5 +1,8 @@
 {
   "key.cardboardvr.toggle": "Toggle Cardboard VR View",
   "key.cardboardvr.narrower": "Decrease Lens Spacing",
-  "key.cardboardvr.wider": "Increase Lens Spacing"
+  "key.cardboardvr.wider": "Increase Lens Spacing",
+  "key.cardboardvr.distort_less": "Decrease Lens Distortion",
+  "key.cardboardvr.distort_more": "Increase Lens Distortion",
+  "key.cardboardvr.stereo_3d": "Cycle 3D Depth Strength"
 }

@@ -3,7 +3,7 @@
   "id": "cardboardvr",
   "version": "${version}",
   "name": "Cardboard VR View",
-  "description": "Google Cardboard split-screen lens distortion applied to the entire frame including HUD, crosshair, hotbar, and inventory.",
+  "description": "Google Cardboard split-screen lens distortion with live distortion & stereo 3D depth controls.",
   "authors": ["CardboardVR"],
   "license": "MIT",
   "environment": "client",
