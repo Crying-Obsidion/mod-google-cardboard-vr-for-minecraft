@@ -1,0 +1,255 @@
+package com.cardboardvr;
+
+import com.mojang.blaze3d.textures.GpuTexture;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gl.Framebuffer;
+import net.minecraft.client.texture.GlTexture;
+import org.lwjgl.BufferUtils;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL12;
+import org.lwjgl.opengl.GL13;
+import org.lwjgl.opengl.GL20;
+import org.lwjgl.opengl.GL30;
+
+import java.nio.IntBuffer;
+
+public final class CardboardRenderer {
+    private static int program = 0;
+    private static int vao = 0;
+    private static int fallbackTex = 0;
+    private static int texWidth = 0;
+    private static int texHeight = 0;
+    private static int uScreenTexLoc = -1;
+    private static int uResolutionLoc = -1;
+    private static boolean failed = false;
+
+    private static final String VERTEX_SHADER = """
+            #version 330 core
+            out vec2 vUv;
+            void main() {
+                vec2 pos = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+                vUv = pos;
+                gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
+            }
+            """;
+
+    private static final String FRAGMENT_SHADER = """
+            #version 330 core
+            in vec2 vUv;
+            out vec4 fragColor;
+
+            uniform sampler2D u_ScreenTex;
+            uniform vec2 u_Resolution;
+
+            const float LENS_K1 = 0.32;
+            const float LENS_K2 = 0.18;
+            const float EYE_ZOOM = 1.30;
+            const float EYE_SHIFT = 0.025;
+            const float CHROMA_OFFSET = 0.003;
+            const float VIGNETTE_STRENGTH = 0.28;
+
+            float sdGear(vec2 p, float outerR, float innerR, float holeR) {
+                float r = length(p);
+                float a = atan(p.y, p.x);
+                float teeth = cos(a * 8.0);
+                float toothProfile = smoothstep(-0.25, 0.25, teeth);
+                float bodyR = mix(innerR, outerR, toothProfile);
+                return max(r - bodyR, holeR - r);
+            }
+
+            void main() {
+                vec2 uv = vUv;
+                float aspect = u_Resolution.x / max(u_Resolution.y, 1.0);
+
+                float isRight = step(0.5, uv.x);
+                float eyeSign = mix(-1.0, 1.0, isRight);
+
+                vec2 eyeCenter = vec2(mix(0.245, 0.755, isRight), 0.5);
+                vec2 pScreen = (uv - eyeCenter) * vec2(aspect, 1.0);
+                float rScreen = length(pScreen);
+
+                vec2 p = (uv - eyeCenter) * vec2(4.0, 2.0);
+                float eyeAspect = (u_Resolution.x * 0.5) / max(u_Resolution.y, 1.0);
+                vec2 pAspect = vec2(p.x * eyeAspect, p.y);
+                float r2 = dot(pAspect, pAspect);
+
+                float distort = 1.0 + LENS_K1 * r2 + LENS_K2 * r2 * r2;
+                vec2 pDistorted = (p * distort) / EYE_ZOOM;
+
+                vec2 sampleUV = pDistorted * 0.5 + 0.5;
+                sampleUV.x += eyeSign * EYE_SHIFT;
+
+                float lensRadius = 0.565;
+                float circleMask = 1.0 - smoothstep(lensRadius - 0.012, lensRadius + 0.004, rScreen);
+                float bridgeMask = smoothstep(0.004, 0.012, abs(uv.x - 0.5));
+                float boundsMask = smoothstep(0.0, 0.006, sampleUV.x) *
+                                   smoothstep(1.0, 0.994, sampleUV.x) *
+                                   smoothstep(0.0, 0.006, sampleUV.y) *
+                                   smoothstep(1.0, 0.994, sampleUV.y);
+                float lensMask = circleMask * bridgeMask * boundsMask;
+
+                vec3 color = vec3(0.0);
+                if (lensMask > 0.001) {
+                    vec2 chromaVec = p * CHROMA_OFFSET * r2;
+                    float r = texture(u_ScreenTex, clamp(sampleUV + chromaVec, 0.001, 0.999)).r;
+                    float g = texture(u_ScreenTex, clamp(sampleUV, 0.001, 0.999)).g;
+                    float b = texture(u_ScreenTex, clamp(sampleUV - chromaVec, 0.001, 0.999)).b;
+                    color = vec3(r, g, b);
+
+                    float vig = 1.0 - VIGNETTE_STRENGTH * smoothstep(0.35, 0.56, rScreen);
+                    color *= vig * lensMask;
+                }
+
+                float pxX = 1.0 / max(u_Resolution.x, 1.0);
+                float centerDist = abs(uv.x - 0.5);
+                float lineHalfWidth = max(pxX * 1.5, 0.0018);
+                float lineMask = 1.0 - smoothstep(lineHalfWidth - pxX, lineHalfWidth + pxX, centerDist);
+                float lineYMask = smoothstep(0.100, 0.110, uv.y) * smoothstep(0.95, 0.94, uv.y);
+                color = mix(color, vec3(0.94), lineMask * lineYMask);
+
+                vec2 gearPos = (uv - vec2(0.5, 0.055)) * vec2(aspect, 1.0);
+                float dGear = sdGear(gearPos, 0.028, 0.020, 0.0085);
+                float pxY = 1.0 / max(u_Resolution.y, 1.0);
+                float gearMask = 1.0 - smoothstep(-pxY * 1.5, pxY * 1.5, dGear);
+                color = mix(color, vec3(0.95), gearMask);
+
+                fragColor = vec4(color, 1.0);
+            }
+            """;
+
+    private CardboardRenderer() {}
+
+    private static void init() {
+        int vs = compileShader(GL20.GL_VERTEX_SHADER, VERTEX_SHADER);
+        int fs = compileShader(GL20.GL_FRAGMENT_SHADER, FRAGMENT_SHADER);
+        if (vs == 0 || fs == 0) {
+            failed = true;
+            return;
+        }
+
+        program = GL20.glCreateProgram();
+        GL20.glAttachShader(program, vs);
+        GL20.glAttachShader(program, fs);
+        GL20.glLinkProgram(program);
+        if (GL20.glGetProgrami(program, GL20.GL_LINK_STATUS) == GL11.GL_FALSE) {
+            System.err.println("[CardboardVR] Program link error: " + GL20.glGetProgramInfoLog(program));
+            failed = true;
+            return;
+        }
+        GL20.glDeleteShader(vs);
+        GL20.glDeleteShader(fs);
+
+        uScreenTexLoc = GL20.glGetUniformLocation(program, "u_ScreenTex");
+        uResolutionLoc = GL20.glGetUniformLocation(program, "u_Resolution");
+        vao = GL30.glGenVertexArrays();
+    }
+
+    private static int compileShader(int type, String src) {
+        int shader = GL20.glCreateShader(type);
+        GL20.glShaderSource(shader, src);
+        GL20.glCompileShader(shader);
+        if (GL20.glGetShaderi(shader, GL20.GL_COMPILE_STATUS) == GL11.GL_FALSE) {
+            System.err.println("[CardboardVR] Shader compile error: " + GL20.glGetShaderInfoLog(shader));
+            GL20.glDeleteShader(shader);
+            return 0;
+        }
+        return shader;
+    }
+
+    private static void ensureFallbackTexture(int width, int height) {
+        if (fallbackTex != 0 && texWidth == width && texHeight == height) {
+            return;
+        }
+        if (fallbackTex == 0) {
+            fallbackTex = GL11.glGenTextures();
+        }
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, fallbackTex);
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, width, height, 0,
+                GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, 0L);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE);
+        texWidth = width;
+        texHeight = height;
+    }
+
+    private static int getMainFramebufferTexId() {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client == null) return 0;
+        Framebuffer fb = client.getFramebuffer();
+        if (fb == null) return 0;
+        GpuTexture colorTex = fb.getColorAttachment();
+        if (colorTex instanceof GlTexture glTex) {
+            return glTex.getGlId();
+        }
+        return 0;
+    }
+
+    public static void apply(int w, int h) {
+        if (failed || w <= 0 || h <= 0) return;
+        if (program == 0) {
+            init();
+            if (failed) return;
+        }
+
+        int prevDrawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        int prevReadFbo = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
+        IntBuffer prevViewport = BufferUtils.createIntBuffer(4);
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, prevViewport);
+
+        int prevProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
+        int prevVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
+        int prevActiveTex = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        int prevTex = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+
+        boolean depthWasEnabled = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
+        boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
+        boolean cullWasEnabled = GL11.glIsEnabled(GL11.GL_CULL_FACE);
+        boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+
+        int srcTexId = getMainFramebufferTexId();
+
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
+        GL11.glViewport(0, 0, w, h);
+
+        if (srcTexId != 0) {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcTexId);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
+        } else {
+            ensureFallbackTexture(w, h);
+            GL11.glReadBuffer(GL11.GL_BACK);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, fallbackTex);
+            GL11.glCopyTexSubImage2D(GL11.GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+        }
+
+        if (depthWasEnabled) GL11.glDisable(GL11.GL_DEPTH_TEST);
+        if (blendWasEnabled) GL11.glDisable(GL11.GL_BLEND);
+        if (cullWasEnabled) GL11.glDisable(GL11.GL_CULL_FACE);
+        if (scissorWasEnabled) GL11.glDisable(GL11.GL_SCISSOR_TEST);
+
+        GL20.glUseProgram(program);
+        GL20.glUniform1i(uScreenTexLoc, 0);
+        GL20.glUniform2f(uResolutionLoc, (float) w, (float) h);
+
+        GL30.glBindVertexArray(vao);
+        GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
+
+        // Restore GL state
+        GL30.glBindVertexArray(prevVao);
+        GL20.glUseProgram(prevProgram);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex);
+        GL13.glActiveTexture(prevActiveTex);
+
+        if (depthWasEnabled) GL11.glEnable(GL11.GL_DEPTH_TEST);
+        if (blendWasEnabled) GL11.glEnable(GL11.GL_BLEND);
+        if (cullWasEnabled) GL11.glEnable(GL11.GL_CULL_FACE);
+        if (scissorWasEnabled) GL11.glEnable(GL11.GL_SCISSOR_TEST);
+
+        GL11.glViewport(prevViewport.get(0), prevViewport.get(1), prevViewport.get(2), prevViewport.get(3));
+        GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, prevReadFbo);
+    }
+}

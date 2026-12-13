@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "cardboardvr",
+  "version": "${version}",
+  "name": "Cardboard VR View",
+  "description": "Google Cardboard split-screen lens distortion applied to the entire frame including HUD, crosshair, hotbar, and inventory.",
+  "authors": ["CardboardVR"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.cardboardvr.CardboardVRClient"
+    ]
+  },
+  "mixins": [
+    "cardboardvr.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.18.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
