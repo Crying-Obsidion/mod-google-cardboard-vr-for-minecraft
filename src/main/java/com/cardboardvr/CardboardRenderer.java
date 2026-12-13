@@ -10,7 +10,9 @@ import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL33;
 
+import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 
 public final class CardboardRenderer {
@@ -77,7 +79,6 @@ public final class CardboardRenderer {
                     return baseUV + vec2(eyeSign * BASE_EYE_SHIFT, 0.0);
                 }
 
-                // Sample foreground-biased depth along horizontal disparity search
                 float maxShift = 0.022 * u_Stereo3D;
                 float d0 = texture(u_DepthTex, clamp(baseUV, 0.001, 0.999)).r;
                 float d1 = texture(u_DepthTex, clamp(baseUV - vec2(eyeSign * maxShift * 0.45, 0.0), 0.001, 0.999)).r;
@@ -86,7 +87,6 @@ public final class CardboardRenderer {
 
                 float linZ = linearizeDepth(minD);
                 float convergenceZ = 6.0;
-                // Positive parallax for near objects (pop out), negative for far objects
                 float disparity = clamp((1.0 / max(linZ, 0.35) - 1.0 / convergenceZ) * 0.018 * u_Stereo3D, -0.018, 0.024);
 
                 return baseUV + vec2(eyeSign * (BASE_EYE_SHIFT - disparity), 0.0);
@@ -231,13 +231,20 @@ public final class CardboardRenderer {
 
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
         int prevTex0 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int prevSampler0 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
+
         GL13.glActiveTexture(GL13.GL_TEXTURE1);
         int prevTex1 = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int prevSampler1 = GL11.glGetInteger(GL33.GL_SAMPLER_BINDING);
 
         boolean depthWasEnabled = GL11.glIsEnabled(GL11.GL_DEPTH_TEST);
         boolean blendWasEnabled = GL11.glIsEnabled(GL11.GL_BLEND);
         boolean cullWasEnabled = GL11.glIsEnabled(GL11.GL_CULL_FACE);
         boolean scissorWasEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST);
+        boolean stencilWasEnabled = GL11.glIsEnabled(GL11.GL_STENCIL_TEST);
+
+        ByteBuffer prevColorMask = BufferUtils.createByteBuffer(4);
+        GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK, prevColorMask);
 
         int srcColorId = 0;
         int srcDepthId = 0;
@@ -262,9 +269,15 @@ public final class CardboardRenderer {
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0);
         GL11.glViewport(0, 0, w, h);
 
+        int prevMinFilter = GL11.GL_LINEAR;
+        int prevMagFilter = GL11.GL_LINEAR;
+
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        GL33.glBindSampler(0, 0);
         if (srcColorId != 0) {
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcColorId);
+            prevMinFilter = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER);
+            prevMagFilter = GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_LINEAR);
             GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
         } else {
@@ -275,8 +288,9 @@ public final class CardboardRenderer {
         }
 
         float activeStereo3D = (inWorldNoGui && srcDepthId != 0) ? CardboardVRClient.stereo3DStrength : 0.0f;
+        GL13.glActiveTexture(GL13.GL_TEXTURE1);
+        GL33.glBindSampler(1, 0);
         if (srcDepthId != 0) {
-            GL13.glActiveTexture(GL13.GL_TEXTURE1);
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcDepthId);
         }
 
@@ -284,6 +298,8 @@ public final class CardboardRenderer {
         if (blendWasEnabled) GL11.glDisable(GL11.GL_BLEND);
         if (cullWasEnabled) GL11.glDisable(GL11.GL_CULL_FACE);
         if (scissorWasEnabled) GL11.glDisable(GL11.GL_SCISSOR_TEST);
+        if (stencilWasEnabled) GL11.glDisable(GL11.GL_STENCIL_TEST);
+        GL11.glColorMask(true, true, true, true);
 
         GL20.glUseProgram(program);
         GL20.glUniform1i(uScreenTexLoc, 0);
@@ -296,19 +312,35 @@ public final class CardboardRenderer {
         GL30.glBindVertexArray(vao);
         GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, 3);
 
-        // Restore GL state
+        // Restore color texture filters and full GL state
+        if (srcColorId != 0) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, srcColorId);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, prevMinFilter);
+            GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, prevMagFilter);
+        }
+
         GL30.glBindVertexArray(prevVao);
         GL20.glUseProgram(prevProgram);
+
         GL13.glActiveTexture(GL13.GL_TEXTURE1);
+        GL33.glBindSampler(1, prevSampler1);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex1);
+
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        GL33.glBindSampler(0, prevSampler0);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, prevTex0);
+
         GL13.glActiveTexture(prevActiveTex);
+
+        GL11.glColorMask(prevColorMask.get(0) != 0, prevColorMask.get(1) != 0,
+                prevColorMask.get(2) != 0, prevColorMask.get(3) != 0);
 
         if (depthWasEnabled) GL11.glEnable(GL11.GL_DEPTH_TEST);
         if (blendWasEnabled) GL11.glEnable(GL11.GL_BLEND);
         if (cullWasEnabled) GL11.glEnable(GL11.GL_CULL_FACE);
         if (scissorWasEnabled) GL11.glEnable(GL11.GL_SCISSOR_TEST);
+        if (stencilWasEnabled) GL11.glEnable(GL11.GL_STENCIL_TEST);
 
         GL11.glViewport(prevViewport.get(0), prevViewport.get(1), prevViewport.get(2), prevViewport.get(3));
         GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, prevDrawFbo);
